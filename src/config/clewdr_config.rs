@@ -48,7 +48,11 @@ static SAVE_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::syn
 /// The flush has to happen before the rename: without it a crash can leave the
 /// rename durable but the contents not, which is exactly the truncated-config
 /// case the temp file is meant to prevent.
-async fn write_then_rename(tmp: &Path, dst: &Path, data: &[u8]) -> Result<(), ClewdrError> {
+pub(crate) async fn write_then_rename(
+    tmp: &Path,
+    dst: &Path,
+    data: &[u8],
+) -> Result<(), ClewdrError> {
     let mut file = create_private(tmp).await?;
     file.write_all(data).await?;
     file.sync_all().await?;

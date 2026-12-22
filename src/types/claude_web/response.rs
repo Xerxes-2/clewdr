@@ -6,8 +6,7 @@ use axum::{
     BoxError, Json,
     response::{IntoResponse, Sse, sse::Event as SseEvent},
 };
-use bytes::Bytes;
-use eventsource_stream::{EventStream, Eventsource};
+use eventsource_stream::{Event, EventStreamError, Eventsource};
 use futures::{Stream, TryStreamExt};
 use serde::Deserialize;
 use url::Url;
@@ -33,7 +32,7 @@ use crate::{
 /// If the stream yields a transport error, or an event's payload is not the
 /// expected JSON shape.
 pub async fn merge_sse(
-    stream: EventStream<impl Stream<Item = Result<Bytes, wreq::Error>>>,
+    stream: impl Stream<Item = Result<Event, EventStreamError<wreq::Error>>>,
 ) -> Result<String, ClewdrError> {
     #[derive(Deserialize)]
     struct Data {
@@ -107,6 +106,9 @@ impl ClaudeWebState {
             struct Data { completion: String }
             futures::pin_mut!(stream);
             while let Some(event) = stream.try_next().await? {
+                if let Some(c) = &cookie {
+                    handle.usage.observe(&c.cookie, &event.event, &event.data);
+                }
                 if let Ok(d) = serde_json::from_str::<Data>(&event.data) {
                     acc.push_str(&d.completion);
                 }
@@ -187,7 +189,13 @@ impl ClaudeWebState {
         wreq_res: wreq::Response,
     ) -> Result<axum::response::Response, ClewdrError> {
         let stream = wreq_res.bytes_stream();
-        let stream = stream.eventsource();
+        let stream = stream.eventsource().inspect_ok(|event| {
+            if let Some(c) = &self.cookie {
+                self.cookie_pool
+                    .usage
+                    .observe(&c.cookie, &event.event, &event.data);
+            }
+        });
         let text = merge_sse(stream).await?;
         print_out_text(text.clone(), "claude_web_non_stream.txt");
         let mut response =
