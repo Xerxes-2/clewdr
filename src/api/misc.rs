@@ -20,7 +20,7 @@ use crate::{
     claude_code_state::ClaudeCodeState,
     claude_web_state::ClaudeWebState,
     config::{CLEWDR_CONFIG, CookieStatus},
-    services::cookie_pool::CookiePool,
+    services::{account_usage::UsageReport, cookie_pool::CookiePool},
 };
 
 /// Cache entry for cookie status responses
@@ -227,6 +227,13 @@ pub async fn api_delete_cookie(
 /// * `String` - Version information string
 pub async fn api_version() -> String {
     VERSION_INFO.to_string()
+}
+
+/// API endpoint for the quota windows of the pool's Free accounts.
+///
+/// Answers from what earlier replies carried; it never contacts claude.ai.
+pub async fn api_usage(State(pool): State<CookiePool>) -> Json<UsageReport> {
+    Json(pool.usage.report(&pool.status()))
 }
 
 /// API endpoint to verify authentication

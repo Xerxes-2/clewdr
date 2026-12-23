@@ -6,8 +6,7 @@ use axum::{
     BoxError, Json,
     response::{IntoResponse, Sse, sse::Event as SseEvent},
 };
-use bytes::Bytes;
-use eventsource_stream::{EventStream, Eventsource};
+use eventsource_stream::{Event, EventStreamError, Eventsource};
 use futures::{Stream, TryStreamExt};
 use serde::Deserialize;
 use url::Url;
@@ -33,7 +32,7 @@ use crate::{
 /// If the stream yields a transport error, or an event's payload is not the
 /// expected JSON shape.
 pub async fn merge_sse(
-    stream: EventStream<impl Stream<Item = Result<Bytes, wreq::Error>>>,
+    stream: impl Stream<Item = Result<Event, EventStreamError<wreq::Error>>>,
 ) -> Result<String, ClewdrError> {
     #[derive(Deserialize)]
     struct Data {
@@ -47,6 +46,30 @@ pub async fn merge_sse(
         })
         .try_collect()
         .await?)
+}
+
+/// Reply text carried by one streamed event, if any.
+///
+/// Streams are requested with `rendering_mode = "messages"`, where the text
+/// arrives in `content_block_delta` events. The `raw` mode puts it in
+/// `completion`.
+fn streamed_text(data: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Data {
+        Raw { completion: String },
+        Messages { delta: Delta },
+    }
+    #[derive(Deserialize)]
+    struct Delta {
+        text: String,
+    }
+    match serde_json::from_str(data).ok()? {
+        Data::Raw { completion: text }
+        | Data::Messages {
+            delta: Delta { text },
+        } => Some(text),
+    }
 }
 
 impl ClaudeWebState {
@@ -103,12 +126,13 @@ impl ClaudeWebState {
             .map_err(axum::Error::new);
         let stream = try_stream! {
             let mut acc = String::new();
-            #[derive(serde::Deserialize)]
-            struct Data { completion: String }
             futures::pin_mut!(stream);
             while let Some(event) = stream.try_next().await? {
-                if let Ok(d) = serde_json::from_str::<Data>(&event.data) {
-                    acc.push_str(&d.completion);
+                if let Some(c) = &cookie {
+                    handle.usage.observe(&c.cookie, &event.event, &event.data);
+                }
+                if let Some(text) = streamed_text(&event.data) {
+                    acc.push_str(&text);
                 }
                 let e = SseEvent::default().event(event.event).id(event.id);
                 let e = if let Some(retry) = event.retry { e.retry(retry) } else { e };
@@ -187,7 +211,13 @@ impl ClaudeWebState {
         wreq_res: wreq::Response,
     ) -> Result<axum::response::Response, ClewdrError> {
         let stream = wreq_res.bytes_stream();
-        let stream = stream.eventsource();
+        let stream = stream.eventsource().inspect_ok(|event| {
+            if let Some(c) = &self.cookie {
+                self.cookie_pool
+                    .usage
+                    .observe(&c.cookie, &event.event, &event.data);
+            }
+        });
         let text = merge_sse(stream).await?;
         print_out_text(text.clone(), "claude_web_non_stream.txt");
         let mut response =
@@ -304,4 +334,29 @@ async fn count_code_output_tokens_for_text(
     };
     // do not set count_tokens_allowed flag here to avoid races; handled by try_code_count_tokens
     bearer_count_tokens(&code, &access, &body).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::streamed_text;
+
+    #[test]
+    fn streamed_text_is_read_in_both_rendering_modes() {
+        let messages = r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}"#;
+        let raw = r#"{"type":"completion","completion":"hi"}"#;
+        assert_eq!(streamed_text(messages).as_deref(), Some("hi"));
+        assert_eq!(streamed_text(raw).as_deref(), Some("hi"));
+    }
+
+    #[test]
+    fn events_without_reply_text_are_skipped() {
+        for data in [
+            "not json",
+            r#"{"type":"message_stop"}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#,
+            r#"{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{}"}}"#,
+        ] {
+            assert_eq!(streamed_text(data), None, "{data}");
+        }
+    }
 }

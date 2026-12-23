@@ -15,6 +15,7 @@ use crate::{
         take_global_cookies,
     },
     error::ClewdrError,
+    services::account_usage::AccountUsageStore,
 };
 
 const INTERVAL: u64 = 300;
@@ -362,6 +363,8 @@ impl PoolState {
 #[derive(Clone, Debug)]
 pub struct CookiePool {
     state: Arc<Mutex<PoolState>>,
+    /// What the accounts behind the cookies last reported about their quota
+    pub usage: AccountUsageStore,
 }
 
 impl CookiePool {
@@ -372,6 +375,7 @@ impl CookiePool {
         state.log();
         let pool = Self {
             state: Arc::new(Mutex::new(state)),
+            usage: AccountUsageStore::load(),
         };
         pool.spawn_reset_ticker();
         pool

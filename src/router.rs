@@ -12,7 +12,7 @@ use crate::{
     api::{
         api_auth, api_claude_code, api_claude_code_count_tokens, api_claude_web, api_delete_cookie,
         api_get_config, api_get_cookies, api_get_models, api_post_config, api_post_cookie,
-        api_version,
+        api_usage, api_version,
     },
     middleware::{
         RequireAdminAuth, RequireBearerAuth, RequireFlexibleAuth,
@@ -57,6 +57,7 @@ impl RouterBuilder {
         self.route_claude_code_endpoints()
             .route_claude_web_endpoints()
             .route_admin_endpoints()
+            .route_usage_endpoint()
             .route_claude_web_oai_endpoints()
             .route_claude_code_oai_endpoints()
             .setup_static_serving()
@@ -117,6 +118,16 @@ impl RouterBuilder {
                     .layer(from_extractor::<RequireAdminAuth>()),
             )
             .route("/api/version", get(api_version));
+        self.inner = self.inner.merge(router);
+        self
+    }
+
+    /// Sets up the usage report for monitors, in sub2api's format
+    fn route_usage_endpoint(mut self) -> Self {
+        let router = Router::new()
+            .route("/v1/usage", get(api_usage))
+            .layer(from_extractor::<RequireBearerAuth>())
+            .with_state(self.cookie_pool.clone());
         self.inner = self.inner.merge(router);
         self
     }

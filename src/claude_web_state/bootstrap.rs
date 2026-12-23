@@ -97,7 +97,13 @@ impl ClaudeWebState {
             self.capabilities.join(", ").blue()
         )?;
 
-        self.resolve_organization(w).await
+        self.resolve_organization(w).await?;
+        if let (Some(cookie), Some(org_uuid)) = (&self.cookie, &self.org_uuid) {
+            self.cookie_pool
+                .usage
+                .identify(&cookie.cookie, org_uuid, email, !self.is_pro());
+        }
+        Ok(())
     }
 
     /// Second half of the bootstrap: pick the organization to use and record
